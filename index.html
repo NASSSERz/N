@@ -459,6 +459,14 @@ function settingsHTML(){
     <label><span></span><button data-act="addhol">➕ إضافة إجازة</button></label>
     <label>المظهر<select id="f-theme"><option value="auto">تلقائي</option><option value="dark">داكن</option><option value="light">فاتح</option></select></label>
   </div>
+  <div class="card set" style="margin-top:14px"><b>✨ تحليل الجدول بالذكاء الاصطناعي</b>
+    <p class="mut" style="margin:6px 0">يقرأ الصورة أدق بكثير من القراءة العادية (خاصة الورق والرموز مثل ١-٢). يحتاج مفتاح API يتخزن في جوالك فقط، وتنرسل الصورة لخدمة الذكاء الاصطناعي وقت الاستيراد بس.</p>
+    <label>الخدمة<select id="ai-prov"><option value="gemini" ${(getAI().provider||'gemini')==='gemini'?'selected':''}>Gemini (فيه نسخة مجانية)</option><option value="claude" ${getAI().provider==='claude'?'selected':''}>Claude</option></select></label>
+    <label>المفتاح<input id="ai-key" type="password" autocomplete="off" placeholder="الصق المفتاح" value="${esc(getAI().key||'')}"></label>
+    <label>الموديل (اختياري)<input id="ai-model" placeholder="تلقائي" value="${esc(getAI().model||'')}"></label>
+    <label><span></span><button data-act="aitest">اختبار المفتاح</button></label>
+    <p class="mut" id="ai-msg" style="margin:4px 0"></p>
+    <p class="mut" style="margin:4px 0">مفتاح Gemini: aistudio.google.com ← Get API key. مفتاح Claude: console.anthropic.com ← API keys.</p></div>
   <div class="card" style="margin-top:14px"><b>حطه كتطبيق على الشاشة الرئيسية</b>
    <p class="mut">من Safari اضغط زر المشاركة ثم «إضافة إلى الشاشة الرئيسية». يفتح بدون شريط المتصفح.</p>
    <p class="mut">ملاحظة: الويب ما يقدر يسوي ويدجت ولا تنبيهات مضمونة على iPhone. الصفحة تعدّ وهي مفتوحة.</p></div>
@@ -495,10 +503,11 @@ const hapt=()=>{try{navigator.vibrate&&navigator.vibrate(12);}catch(e){}};
 // ---------- استيراد ----------
 function importModal(){
   modal(`<h2>استيراد الجدول</h2><p class="mut">خلّ الجدول كامل داخل الصورة ومستقيم، وأسماء الأيام وأوقات الحصص ظاهرة.</p>
+    <p class="mut" id="ai-mode">${getAI().key?'✨ التحليل بالذكاء الاصطناعي مفعّل':'القراءة العادية (بدون ذكاء اصطناعي). فعّل الذكاء الاصطناعي من الإعدادات لدقة أعلى.'}</p>
     <label class="btn pri block" style="cursor:pointer">📷 صوّر بالكاميرا<input id="in-cam" type="file" accept="image/*" capture="environment" hidden></label>
     <label class="btn block" style="cursor:pointer">🖼 اختر من الاستديو<input id="in-gal" type="file" accept="image/*" hidden></label>
     <button class="block" data-act="closem">إغلاق</button>`,m=>{
-    ['in-cam','in-gal'].forEach(id=>m.querySelector('#'+id).addEventListener('change',e=>{if(e.target.files[0])runOCR(e.target.files[0]);}));
+    ['in-cam','in-gal'].forEach(id=>m.querySelector('#'+id).addEventListener('change',e=>{if(e.target.files[0])startImport(e.target.files[0]);}));
   });
 }
 function keepText(g,w,h,pred,maxW,maxH,out,boxes,skipInside){
@@ -594,13 +603,21 @@ async function runOCR(file){
     importReview(p);
   }catch(e){importFailed('صار خطأ: '+(e.message||e));}
 }
-function importFailed(msg){
+function importFailed(msg,canOcr){
   modal(`<h2>ما زبط 😕</h2><p class="err">${esc(msg)}</p>
-    <button class="pri block" data-act="import">جرّب مرة ثانية</button>
+    ${canOcr?'<button class="pri block" data-act="ocr">جرّب القراءة العادية</button>':''}
+    <button class="${canOcr?'':'pri '}block" data-act="import">جرّب صورة ثانية</button>
     <button class="block" data-act="manual">أعدّل الجدول يدوياً</button>
     <button class="block" data-act="closem">إغلاق</button>`);
 }
 function applyParsed(p){
+  if(p.numbered){
+    const periods=(cfg.periods||[]).map(q=>({...q}));
+    for(const q of (p.newPeriods||[])){ if(q.n>=1&&q.n<=20){ while(periods.length<q.n){const L=periods[periods.length-1],st=L?L.e+10:420;periods.push({s:st,e:st+45});} periods[q.n-1]={s:q.s,e:q.e}; } }
+    const need=Math.max(0,...Object.values(p.days).flat().map(l=>l.p));
+    while(periods.length<need){const L=periods[periods.length-1],st=L?L.e+10:420;periods.push({s:st,e:st+45});}
+    return {periods,days:p.days};
+  }
   const set=new Map();
   (p.periods||[]).forEach(q=>set.set(q[1]+'-'+q[2],{s:q[1],e:q[2]}));
   Object.values(p.days).flat().forEach(l=>set.set(l.start+'-'+l.end,{s:l.start,e:l.end}));
@@ -610,9 +627,9 @@ function applyParsed(p){
   return {periods,days};
 }
 function importReview(p){
-  const chips=Object.keys(p.days).map(Number).sort().map(d=>`<b>${DAYS[d]}</b><div class="chips">${p.days[d].map(l=>{const c=p.classes[l.cls];return `<div class="chip" style="background:#${c};color:${fgOf(c)}">${esc(l.cls)}${/^[\d\s]*$|^.$/.test(l.cls)?' ⚠️':''}<small>${hm(l.start)}</small></div>`;}).join('')}</div>`).join('');
+  const chips=Object.keys(p.days).map(Number).sort().map(d=>`<b>${DAYS[d]}</b><div class="chips">${p.days[d].map(l=>{const c=p.classes[l.cls];return `<div class="chip" style="background:#${c};color:${fgOf(c)}">${esc(l.cls)}${/^[\d\s]*$|^.$/.test(l.cls)?' ⚠️':''}<small>${l.start!==undefined?hm(l.start):'الحصة '+l.p}</small></div>`;}).join('')}</div>`).join('');
   modal(`<h2>لقيت ${p.lessonCount} حصة في ${p.periodCount} فترات</h2>
-    <p class="mut">راجع الجدول، وتقدر تعدل أي شي بعد الحفظ.</p>
+    <p class="mut">راجع الجدول، وتقدر تعدل أي شي بعد الحفظ.${p.ai?(p.newPeriods?' (حدّثت أوقات الحصص من الصورة)':' (الصورة ما فيها أوقات، فبستخدم أوقات الحصص اللي عندك)'):''}</p>
     <label class="row" style="margin:8px 0">المادة<span class="sp"></span><input id="r-sub" value="${esc(p.subject)}" placeholder="مثال: English"></label>
     ${chips}${Object.values(p.days).flat().some(l=>/^[\d\s]*$|^.$/.test(l.cls))?'<p class="err">الخانات اللي عليها ⚠️ ما انقرأ اسمها كامل، عدّلها من «تعديل الحصص» بعد الحفظ.</p>':''}${p.skipped?`<p class="mut">تجاهلت ${p.skipped} نص ما قدرت أحدد مكانه.</p>`:''}
     <button class="pri block" id="r-save">✔ استخدم هذا الجدول</button>
@@ -622,6 +639,106 @@ function importReview(p){
       save();tab='home';lastSig='';closeModal();render();hapt();
     };
   });
+}
+
+// ---------- الذكاء الاصطناعي ----------
+let lastFile=null;
+const GRADES=['','أول','ثاني','ثالث','رابع','خامس','سادس','سابع','ثامن','تاسع'];
+function getAI(){try{return JSON.parse(localStorage.getItem('ai')||'{}')||{};}catch(e){return {};}}
+function setAI(o){try{localStorage.setItem('ai',JSON.stringify({...getAI(),...o}));}catch(e){}}
+const AI_PROMPT=`You are reading a photo of a school teacher's weekly timetable (a Saudi school, text in Arabic). Extract every lesson in it.
+Reply with JSON only (no markdown, no explanation) in exactly this shape:
+{"subject": string|null, "periods": [{"number": int, "start": "HH:MM"|null, "end": "HH:MM"|null}], "lessons": [{"day": "sun|mon|tue|wed|thu|fri|sat", "period": int, "class": string|null, "code": string|null, "subject": string|null}]}
+Rules:
+- Days may be rows and periods columns, or the opposite. Period numbers come from the numbered header (convert Arabic-Indic digits to Western digits). List every period number in the header, even if all its cells are empty.
+- Only output cells that really contain a lesson. Skip empty cells, the header row, the day-name column and the teacher-name cell.
+- If the header shows times, give them in 24h HH:MM ('ص' = AM, 'م' = PM; hours 1-6 without a marker are PM). If it has no times, use null.
+- "class": if the cell shows a class name like "ثاني 1" or "خامس 2", write it as: grade word, space, section number.
+- "code": if the cell shows a pair of numbers like ١-٢ or ٢_٥ instead of a class name, write the two digits separated by "-" (Western digits), and set "class" to null.
+- "subject": the subject word in the cell if any (for example "انجليز" or "E"), else null. "subject" at top level: the common subject if all cells share one.
+- Put every lesson in the correct day row and the correct period column. Double check each cell.`;
+async function toJpegB64(file,max){
+  const bmp=await createImageBitmap(file,{imageOrientation:'from-image'});
+  const sc=Math.min(1,max/Math.max(bmp.width,bmp.height));
+  const c=document.createElement('canvas');c.width=Math.round(bmp.width*sc);c.height=Math.round(bmp.height*sc);
+  c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);
+  return c.toDataURL('image/jpeg',0.88).split(',')[1];
+}
+async function callAI(prompt,b64){
+  const a=getAI();
+  if(!a.key) throw new Error('ما فيه مفتاح. أضفه من الإعدادات.');
+  if((a.provider||'gemini')==='claude'){
+    const content=[]; if(b64)content.push({type:'image',source:{type:'base64',media_type:'image/jpeg',data:b64}});
+    content.push({type:'text',text:prompt});
+    const r=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'content-type':'application/json','x-api-key':a.key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
+      body:JSON.stringify({model:a.model||'claude-sonnet-5-5',max_tokens:4000,messages:[{role:'user',content}]})});
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok) throw new Error((j.error&&j.error.message)||('خطأ '+r.status));
+    return (j.content||[]).map(x=>x.text||'').join('');
+  }
+  const parts=[{text:prompt}]; if(b64)parts.push({inline_data:{mime_type:'image/jpeg',data:b64}});
+  const model=a.model||'gemini-2.5-flash';
+  const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(model)+':generateContent?key='+encodeURIComponent(a.key),{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({contents:[{parts}],generationConfig:{temperature:0,responseMimeType:'application/json'}})});
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok) throw new Error((j.error&&j.error.message)||('خطأ '+r.status));
+  return (((j.candidates||[])[0]||{}).content||{parts:[]}).parts.map(x=>x.text||'').join('');
+}
+function codeLabel(code){
+  const d=(normDigits(String(code)).match(/\d/g)||[]); if(d.length<2) return null;
+  const a=+d[0],b=+d[1],g=Math.max(a,b),sec=Math.min(a,b);
+  return (GRADES[g]||('صف '+g))+' '+sec;
+}
+function aiToParsed(j){
+  const dk={sun:1,mon:2,tue:3,wed:4,thu:5,fri:6,sat:7};
+  const items=[];
+  for(const l of (j.lessons||[])){
+    let wd=dk[String(l.day||'').toLowerCase().slice(0,3)]||weekdayOf(String(l.day||''));
+    const p=parseInt(normDigits(String(l.period)),10);
+    let cls=l.class?String(l.class).trim():(l.code?codeLabel(l.code):null);
+    if(cls) cls=normDigits(cls);
+    if(!wd||!p||p<1||p>20||!cls) continue;
+    items.push({wd,p,cls,subject:l.subject?String(l.subject).trim():''});
+  }
+  if(!items.length) return null;
+  const mapSub=x=>{const n=normAr(x||'');if(!n)return '';return /انجليز|english|^e$/.test(n)?'English':x;};
+  const cnt={}; for(const it of items){it.subject=mapSub(it.subject);if(it.subject)cnt[it.subject]=(cnt[it.subject]||0)+1;}
+  const top=Object.entries(cnt).sort((a,b)=>b[1]-a[1]),tot=top.reduce((q,e)=>q+e[1],0);
+  let subject=mapSub(j.subject||''),merge=false;
+  if(top.length){ if(top[0][1]/tot>=0.7){subject=top[0][0];items.forEach(it=>it.subject='');} else merge=true; }
+  const days={},classes={};let nc=0;
+  const seen=new Set();
+  for(const it of items){
+    const key2=it.wd+'|'+it.p; if(seen.has(key2)) continue; seen.add(key2);
+    const label=(merge&&it.subject)?it.subject+' '+it.cls:it.cls;
+    if(!classes[label]) classes[label]=cfg.classes[label]||PALETTE[nc++%PALETTE.length];
+    (days[it.wd]=days[it.wd]||[]).push({id:uid(),p:it.p,cls:label});
+  }
+  for(const d in days) days[d].sort((a,b)=>a.p-b.p);
+  const newPeriods=[];
+  for(const q of (j.periods||[])){
+    const n=parseInt(normDigits(String(q.number)),10);
+    const m1=/^(\d{1,2}):(\d{2})$/.exec(String(q.start||'')),m2=/^(\d{1,2}):(\d{2})$/.exec(String(q.end||''));
+    if(n&&m1&&m2){const s2=+m1[1]*60+ +m1[2],e2=+m2[1]*60+ +m2[2]; if(e2>s2) newPeriods.push({n,s:s2,e:e2});}
+  }
+  const allP=new Set([...(j.periods||[]).map(q=>parseInt(normDigits(String(q.number)),10)).filter(Boolean),...items.map(i=>i.p)]);
+  return {ai:true,numbered:true,subject,days,classes,lessonCount:seen.size,periodCount:allP.size,skipped:0,
+    newPeriods:newPeriods.length?newPeriods:null};
+}
+async function runAI(file){
+  modal(`<h2>✨ الذكاء الاصطناعي يحلل الجدول…</h2><div class="prog"><i id="pb" style="width:60%;animation:none"></i></div><div class="mut" id="ps">يرسل الصورة ويقرأ الجدول (ثواني)</div>`);
+  try{
+    const b64=await toJpegB64(file,1800);
+    const txt=await callAI(AI_PROMPT,b64);
+    const m=/\{[\s\S]*\}/.exec(txt); if(!m) throw new Error('الرد ما كان بالشكل المتوقع.');
+    const p=aiToParsed(JSON.parse(m[0]));
+    if(!p) return importFailed('ما لقى الذكاء الاصطناعي حصص في الصورة.',true);
+    importReview(p);
+  }catch(e){importFailed('تعذّر التحليل بالذكاء الاصطناعي: '+(e.message||e),true);}
+}
+function startImport(file){
+  lastFile=file;
+  if(getAI().key) runAI(file); else runOCR(file);
 }
 
 // ---------- تعديل الحصص ----------
@@ -758,6 +875,8 @@ document.addEventListener('click',e=>{
   switch(a){
     case 'import':importModal();break;
     case 'closem':closeModal();render();break;
+    case 'ocr':if(lastFile)runOCR(lastFile);break;
+    case 'aitest':{const msg=$('#ai-msg');msg.textContent='جاري الاختبار…';callAI('Reply with the single word OK.',null).then(t=>{msg.textContent='✅ المفتاح شغال';}).catch(err=>{msg.textContent='❌ '+(err.message||err);});break;}
     case 'manual':closeModal();lessonsModal();break;
     case 'pin':pinned=window._todays[+t.dataset.i];lastSig='';render();hapt();break;
     case 'unpin':pinned=null;lastSig='';render();break;
@@ -775,12 +894,15 @@ document.addEventListener('click',e=>{
     case 'reset':if(confirm('تبي تفرّغ الجدول؟ (إلغاء = يرجع جدولك الأصلي)')){cfg={subject:'',lastDay:cfg.lastDay,holidays:[],classes:{},days:{},periods:cfg.periods||[]};}else if(confirm('ترجع للجدول الأصلي التجريبي؟')){cfg=sample();}else break;save();pinned=null;lastSig='';render();break;
   }
 });
+document.addEventListener('change',e=>{if(e.target.id==='ai-prov')setAI({provider:e.target.value});});
 document.addEventListener('input',e=>{
   const t=e.target;
   if(t.id==='f-subject'){cfg.subject=t.value.trim();save();}
   else if(t.id==='f-last'&&t.value){cfg.lastDay=t.value;save();}
   else if(t.dataset.hol){const h=cfg.holidays.find(x=>x.id===t.dataset.hol);if(h&&t.value){h[t.dataset.f]=t.value;save();}}
   else if(t.id==='f-theme'){setTheme(t.value);}
+  else if(t.id==='ai-key'){setAI({key:t.value.trim()});}
+  else if(t.id==='ai-model'){setAI({model:t.value.trim()});}
   else if(t.dataset.pi!==undefined&&t.value){cfg.periods[+t.dataset.pi][t.dataset.pf]=mm(t.value);save();}
 });
 function setTheme(v){
